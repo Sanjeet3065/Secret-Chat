@@ -1,0 +1,38 @@
+# Dependencies & build artifacts
+node_modules/
+dist/
+coverage/
+playwright-report/
+test-results/
+
+# Secrets & environment files (NEVER commit real credentials)
+.env
+.env.*
+**/.env
+**/.env.*
+!.env.example
+!backend/.env.example
+!**/*.env.example
+*.local
+*.pem
+*.key
+*.p12
+*.pfx
+*.secret
+
+# Python / Django runtime & caches
+.venv/
+backend/.venv/
+__pycache__/
+**/__pycache__/
+*.py[cod]
+*.sqlite3
+*.sqlite
+*.db
+.pytest_cache/
+**/.pytest_cache/
+.ruff_cache/
+**/.ruff_cache/
+*.log
+.DS_Store
+Thumbs.db

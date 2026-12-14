@@ -1,0 +1,28 @@
+# Phase 10 — Remaining Technical & Operational Risks
+
+**Project:** Privacy Messaging Platform  
+**Phase:** PHASE 10 — End-to-End Encryption & Privacy Security (Final Acceptance Review)
+
+While all identified code, schema, migration, cryptographic-validation, and client-isolation defects across `F-01` through `F-15` have been fixed and **live Supabase PostgreSQL (`pmp_app_runtime` `NOBYPASSRLS`) + Private Supabase Storage (`xmqhvejwhjqhhrnapxzi`) + Upstash Redis TLS (`rediss://solid-loon-106239.upstash.io:6379`) + LiveKit Cloud Room/Grants (`wss://chatting-application-zpdttsqk.livekit.cloud`) checks now PASS (`real_infra=True`)**, Phase 10 acceptance remains **`BLOCKED`** until Render and Vercel staging environments are deployed and the remaining multi-client tests execute in staging (see [PHASE_10_STAGING_VERIFICATION_REPORT.md](file:///c:/Users/SANJEET%20CHAUHAN/Desktop/group%20chatting%20application/docs/PHASE_10_STAGING_VERIFICATION_REPORT.md)):
+
+---
+
+## 1. Status of Infrastructure & Live Multi-Client Gates (Blocking Phase 10 Final Sign-Off)
+
+1. **Live Supabase PostgreSQL (`pmp_app_runtime` `NOBYPASSRLS`) & Private Storage — `VERIFIED PASS` (`F-01`, `F-06`, `Task 1`, `Task 3a`):**
+   - Migrations (`calls/0002,0005,0007` and `e2ee/0002,0004,0006` PostgreSQL compatibility fixed), `postgres_least_privilege_role.sql`, and private storage buckets (`private-media`, `private-group-photos`, `public=false`) are active on Supabase project `xmqhvejwhjqhhrnapxzi`.
+   - `verify_staging_security.py --postgres` (`pg_runtime_rls_and_grants`, `pg_concurrent_first_device_barrier`) and `verify_staging_security.py --storage` (`supabase_storage_private_bucket_signed_roundtrip`) **PASS (`real_infra=True`)**. (Standalone `pytest` `@pytest.mark.django_db(transaction=True)` `test_f06_live_postgresql_concurrent_first_device_barrier` still skips unless a disposable test DB allows teardown `TRUNCATE`.)
+2. **Remaining Staging Deployments & Two-Browser Interop — `BLOCKED` (`F-04`, `F-08`, `F-09`, `F-13`, `F-14`):**
+   - LiveKit Cloud two-browser SFrame E2EE audio calling (`Task 2b`, plus adding the deployed Render webhook URL in LiveKit Cloud), multi-worker Render ASGI WebSocket fanout (`Task 4b`), authenticated Render E2EE attachment rejection & Storage CORS (`Task 3b`), Supabase `Phone` OTP SMS delivery configuration, and live Vercel CSP (`style-src 'self'` without `'unsafe-inline'`) / Render headers (`Task 5`) remain **`BLOCKED`** pending Render/Vercel deployments *(LiveKit Cloud room creation, strict `["microphone"]` token grants, and webhook signature verification `Task 2a`, alongside Upstash Redis TLS `Task 4a` and Supabase `Tasks 1 & 3a`, are now verified **`PASS`** with `real_infra=True`)*.
+3. **Legacy Migration History Note (`calls/0007` vs `e2ee/0006`):**
+   - `e2ee/0006` completely detaches all `audio_call_e2ee_keys` policies from `can_access_audio_call(UUID)` so custom GUCs (`app.allow_call_cleanup`, `app.allow_call_webhook`) cannot affect E2EE call-key access or cleanup. Non-E2EE Phase 09 `calls` cleanup flows continue using `calls/0007` RLS scope until/unless evaluated alongside PostgreSQL staging tests.
+
+---
+
+## 2. Cryptographic & Architectural Residual Boundaries
+
+1. **First-Contact TOFU Window Before Out-of-Band Verification (`F-02`/`F-03`/`F-15`):** Local `STORE_PINS` (`direct:...`, `group-member:...`, `group-device:...`) and MLS `ratchetTree` leaf binding catch post-first-contact key substitution and server `member_tag` re-bucketing even if the server sets `identity_changed=false`. Nevertheless, if a compromised server substitutes initial keys on **very first contact before out-of-band verification**, TOFU alone cannot prevent initial MITM without checking the 60-digit `pmp-safety-v2` safety number (or future Key Transparency auditing).
+2. **`member_tag` Pseudonymous Group Bucketing Trade-Off (`F-15`):** To strictly preserve group roster privacy (`display_name`-only, zero peer UUIDs or phone numbers exposed to clients), peer devices in group safety verification are grouped by a server HMAC `member_tag` cross-pinned locally per device (`group-device:<groupId>:<deviceId>`) and bound to the local MLS `ratchetTree`. Cross-device endorsement inside a peer's own account cannot be independently verified by group peers without exposing the peer's immutable `auth_user_id` unless a future protocol version introduces pseudonymous intra-account root keys.
+3. **Leader Election Convergence Window (`F-07`):** Coordinated rekey uses sorted active device IDs (`120 ms` leader, `1400 ms` fallback) paired with backend `expected_epoch` CAS (`409` + bounded retry). If the elected leader is offline at the moment of an event, peer convergence waits ~`1.4s` before committing.
+4. **90-Second KeyPackage Soft Reservation vs High-Churn Starvation (`F-07`/`F-12`):** Non-last-resort KeyPackages automatically become reclaimable after `90` seconds if a claimant crashes before `commit_mls_epoch`; last-resort KeyPackages remain non-consumed fallback capacity if a peer stays offline long enough to exhaust normal batches.
+5. **Other Ongoing Boundaries:** `ts-mls@2.0.0` awaits formal third-party audit atop audited `@noble/*` primitives; unlocked-origin XSS remains powerful against active WebCrypto APIs despite non-extractable IDB wrapping keys and zero-`'unsafe-inline'` CSP (`vercel.json`); offline revoked devices keep prior cached `decrypted_msgs` until wiped; explicitly opted-in animated GIFs preserve original frames with `exif_stripped: false`; delivery metadata (`conversation_id`, `seq_num`, timestamps, ciphertext size) remains server-visible for routing and abuse controls.

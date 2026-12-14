@@ -1,0 +1,49 @@
+# Phase 10 — Threat Model & Cryptographic Protocol Specification
+
+**Project:** Privacy Messaging Platform  
+**Phase:** PHASE 10 — End-to-End Encryption & Privacy Security  
+**Governance Status:** `READY FOR OWNER REVIEW` *(Implementation Verified Locally; External Cloud E2E Tests Pending)*
+
+---
+
+## 1. Formal Threat Model
+
+| Threat Actor | Capabilities Assumed | Defensive Guarantees Verified in Code & Tests | Residual Risks & Honest Boundaries |
+|---|---|---|---|
+| **A. Malicious / Compromised Application Server (Render / Django)** | Full read/write access to HTTP bodies, WebSocket frames, memory, logs, and Django ORM models | E2EE messages enforce `content=""` DB check constraint when `encryption_version >= 1`. Server never receives private device keys, plaintext text/reply excerpts, attachment CEKs, original filenames/MIME types, or plaintext SFrame call keys. Clients compute `pmp-safety-v2` codes locally, pin peer bundles in IndexedDB `STORE_PINS`, verify device endorsements (`endorse-v1`), and block blind sends on key substitution even if server suppresses warnings. | A malicious server substituting keys *before* first out-of-band safety comparison remains bounded by TOFU until verified; same-origin XSS risks are mitigated via [vercel.json](file:///c:/Users/SANJEET%20CHAUHAN/Desktop/group%20chatting%20application/vercel.json) CSP (`script-src 'self'`, `worker-src 'self' blob:`, `object-src 'none'`, `frame-ancestors 'none'`) and COOP `same-origin` in [production.py](file:///c:/Users/SANJEET%20CHAUHAN/Desktop/group%20chatting%20application/backend/config/settings/production.py). |
+| **B. Malicious Storage / Database (Supabase Storage / PostgreSQL)** | Read/write access to storage buckets and database tables | Storage blobs for `client_e2ee_aes_gcm` attachments contain only `AES-256-GCM` ciphertexts (`"encrypted.bin"`, `"application/octet-stream"`, `duration_ms=None`); `e2ee_encrypted_backups` holds PBKDF2-SHA256 ($\ge 600{,}000$) wrapped JSON; all 8 E2EE tables have `ENABLE/FORCE ROW LEVEL SECURITY` including explicit `UPDATE`/`DELETE` policies (`e2ee.0004`) scoped by `pmp_app_runtime` (`NOBYPASSRLS`) and `can_lookup_user_e2ee_keys(UUID)`. | Live Supabase PostgreSQL RLS role execution is **UNVERIFIED** locally (`TEST_POSTGRES_URL` unset; local tests ran on SQLite + SQL static assertions). Group avatars (`group_photo`) are intentionally unencrypted server-managed assets. |
+| **C. Malicious Cache / Realtime Relay (Upstash Redis)** | Observes all pub/sub frames and rate-limit buckets | Channels pub/sub frames carry only opaque MLS `ciphertext_b64`, public Commit/Welcome bytes, and HPKE-sealed SFrame key envelopes; phone numbers and private keys never enter Redis. | Traffic timing & active user correlation remain visible at the relay layer. |
+| **D. Malicious Signaling / LiveKit SFU** | Observes SDP metadata, RTP headers, and audio frames traversing LiveKit Cloud SFU | Calls in E2EE chats set `sframe_required=True` fail-closed; clients install pre-keys via `ExternalE2EEKeyProvider` BEFORE `setMicrophoneEnabled(true)`, resolve races deterministically via `expected_sframe_key_epoch` CAS (`409` winner lookup), and wipe envelopes immediately on block/hangup/reject/cancel. | Browsers lacking `RTCRtpScriptTransform` / Insertable Streams cannot join E2EE-required calls (fail-closed abort + call termination). Live two-browser LiveKit Cloud SFU streaming remains **UNVERIFIED** offline. |
+| **E. Compromised or Replaced Peer Device (MITM Substitution)** | Attacker registers a new device on peer's account or swaps public keys | Client-side `STORE_PINS` + `pmp-safety-v2` verification flips locally on key/device changes (`identity_changed`) with **no silent re-trust**, and key rotation while another device is active demotes to `pending_approval` until cryptographically endorsed (`endorse-v1`). Per-member group safety verification is available in `SecurityDetailsDrawer`. | First-use trust before out-of-band 60-digit safety comparison is TOFU until verified locally. |
+| **F. Revoked / Lost Device & Removed Group Member** | Retains old MLS epochs, old KeyPackages, or previously issued LiveKit tokens | Revoking a device sets `revoked_at`, clears server KeyPackages & `AudioCallE2eeKeyEnvelope` records, flags `mls_rekey_required=True` (triggering automatic debounced client rekey & commit), and wipes local IndexedDB via `e2ee.device.revoked`. Historical `epoch_credentials_json` snapshots allow offline peers to verify commits across past epochs even after block or device removal. | An offline/disconnected browser retains already-decrypted local `decrypted_msgs` until reconnect receives revocation WS/HTTP state, though future epochs remain unreadable once peers rekey. |
+| **G. Protocol Downgrade Attack** | Compromised client or network intermediary attempts sending `encryption_version=0` or unencrypted media in an encrypted chat/group | Backend services & serializers reject any `encryption_version == 0` message or `encryption_scheme="none"` upload with `409 Conflict` (`e2ee_downgrade_rejected`) once `e2ee_enabled=True`. Frontend blocks composer submission if `e2ee_enabled=True` while local device is unready/pending. | Pre-E2EE (`e2ee_enabled=False`) legacy messages remain readable/permitted strictly for backward compatibility with pre-Phase 10 threads. |
+
+---
+
+## 2. Cryptographic Protocol & Ciphersuite Architecture
+
+- **Primary Messaging Protocol:** **IETF RFC 9420 Messaging Layer Security (MLS)**
+- **Active Ciphersuite:** `MLS_128_DHKEMP256_AES128GCM_SHA256_P256`
+  - **KEM:** `DHKEM(P-256, HKDF-SHA256)`
+  - **AEAD:** `AES-128-GCM` (MLS framing/tree) + `AES-256-GCM` (local store & attachments)
+  - **Hash & KDF:** `SHA-256` / `HKDF-SHA256` (+ 1,024-round `SHA-512` for 60-digit safety numbers)
+  - **Signatures:** `ECDSA P-256` (handles 33-byte compressed SEC1 points & ASN.1 DER / 64-byte P1363 signatures consistently across browser `@noble/curves` and Python `cryptography`)
+- **Credentials & Group Roster Privacy:** Every MLS leaf node carries a BasicCredential formatted strictly as UTF-8 bytes of `dev:<device_uuid>`. Neither phone numbers, `@handles`, email addresses, nor `auth_user_id` appear in MLS wire structures, preserving Phase 06 ordinary group `[{"display_name"}]` privacy.
+
+---
+
+## 3. Architectural Integration Map (Existing Modules Updated)
+
+1. **Identity & Device Trust (`apps.devices`, `apps.e2ee`):** `E2eeDeviceKey` (1:1 `UserDevice`, `endorsed_by_device`, `endorsement_signature_b64`), `E2eeKeyPackage` (atomic `select_for_update(skip_locked=True)` claim supporting selective `target_device_ids`), `E2eeDeviceProvisionEnvelope` (HPKE), `E2eeEncryptedBackup` (PBKDF2 >= 600,000 iterations enforced via DB constraint).
+2. **MLS Delivery Service (`apps.e2ee`, `apps.messaging`, `apps.groups`):** `E2eeMlsCommit` (persisting `epoch_credentials_json` and `rebootstrap` support) + `E2eeMlsWelcome` store public commits/welcomes with strict CAS epoch enforcement (`expected == current_mls_epoch` or `409 epoch_mismatch`), triggering WS broadcasts (`e2ee.welcome.created`, `e2ee.commit.created`, `e2ee.rekey_required`, including group join approval).
+3. **Messages & Attachments (`apps.messaging`, `apps.media`):** `DirectConversation`/`GroupConversation` track `e2ee_enabled`, `current_mls_epoch`, `mls_rekey_required`. `DirectMessage`/`GroupMessage` add `encryption_version`, `mls_epoch`, `sender_device_id`, `ciphertext_b64`. `MediaAttachment` adds `encryption_scheme`, `ciphertext_sha256`, `exif_stripped`, scrubs `duration_ms=None` on E2EE blobs, and blocks late attachment of pre-E2EE plaintext uploads. Outbound WS frames `>= 12_288` bytes route straight to REST with async WS `error.client_message_id` outbox recovery.
+4. **Audio Calling SFrame (`apps.calls`, `src/modules/calls`):** `AudioCall` tracks `sframe_key_epoch`, `sframe_required`, and honest `e2ee_enabled = (encryption_mode == 'sframe_e2ee_v1')`. `AudioCallE2eeKeyEnvelope` distributes HPKE-sealed 256-bit SFrame keys under CAS `expected_sframe_key_epoch`, wipes envelopes immediately on termination/block, and installs pre-keys via `ExternalE2EEKeyProvider` BEFORE `setMicrophoneEnabled(true)`.
+5. **Frontend UI & Isolation (`src/modules/e2ee`, `AccountSettingsPage`, `PrivacyPage`, `ChatsWorkspacePage`, `GroupsPage`):** Canonical `pmp-safety-v2` verification, client-side `STORE_PINS` checking, `SecurityDetailsDrawer` per-member group verification and lost-session rebootstrap, explicit logout cleanup, and `vercel.json` strict CSP headers.
+
+---
+
+## 4. Legacy Migration & Operational Guidelines
+
+- **Pre-E2EE Conversations:** Conversations and groups with `e2ee_enabled=False` stay readable for existing `encryption_version=0` history and upgrade automatically to `e2ee_enabled=True` once active E2EE device bundles exist (`encryption_version=1`). No retroactive server-side re-encryption is performed because the server cannot hold client keys.
+- **No New Infrastructure Secrets Required:** Production relies exclusively on the existing 5 providers (Vercel, Render, Supabase, Upstash Redis, LiveKit Cloud) and existing environment variables documented in [backend/.env.example](file:///c:/Users/SANJEET%20CHAUHAN/Desktop/group%20chatting%20application/backend/.env.example) and [.env.example](file:///c:/Users/SANJEET%20CHAUHAN/Desktop/group%20chatting%20application/.env.example), with Vercel CSP headers codified in [vercel.json](file:///c:/Users/SANJEET%20CHAUHAN/Desktop/group%20chatting%20application/vercel.json).
+- **Pending Production Deployment Tasks:** Execute Django migrations `e2ee.0001`–`0004` (including `e2ee.0004` `audio_call_e2ee_keys` UPDATE/DELETE RLS policies and `pmp_app_runtime` role script grants), `messaging.0004`, `groups.0004`, and `calls.0008`–`0009` in live Supabase PostgreSQL and execute live end-to-end staging tests against real Supabase, Upstash, and LiveKit Cloud credentials (`TEST_POSTGRES_URL`).
