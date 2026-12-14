@@ -122,3 +122,32 @@ def test_cors_preflight_allows_configured_origin_and_device_headers_without_wild
     assert "x-client-device" in allowed_headers
     assert "x-client-platform" in allowed_headers
     assert "authorization" in allowed_headers
+
+
+def test_production_settings_render_health_exemption_and_hostname(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import importlib
+    import sys
+
+    monkeypatch.setenv("DJANGO_SECRET_KEY", "s" * 40)
+    monkeypatch.setenv("DJANGO_DEBUG", "False")
+    monkeypatch.setenv("DJANGO_ALLOWED_HOSTS", "api.example.com")
+    monkeypatch.setenv("RENDER_EXTERNAL_HOSTNAME", "secret-chat-backend.onrender.com")
+    monkeypatch.setenv("DJANGO_CORS_ALLOWED_ORIGINS", "https://app.example.com")
+    monkeypatch.setenv("SUPABASE_URL", "https://demo-project.supabase.co")
+    monkeypatch.setenv("SUPABASE_DB_HOST", "aws-0-us-east-1.pooler.supabase.com")
+    monkeypatch.setenv("SUPABASE_DB_NAME", "postgres")
+    monkeypatch.setenv("SUPABASE_DB_USER", "pmp_app_runtime.demo")
+    monkeypatch.setenv("SUPABASE_DB_PASSWORD", "db-password-placeholder")
+    monkeypatch.setenv("PHONE_HMAC_SECRET", "p" * 40)
+    monkeypatch.setenv("UPSTASH_REDIS_URL", "rediss://default:token@demo.upstash.io:6379")
+
+    if "config.settings.production" in sys.modules:
+        prod_settings = importlib.reload(sys.modules["config.settings.production"])
+    else:
+        prod_settings = importlib.import_module("config.settings.production")
+
+    assert "secret-chat-backend.onrender.com" in prod_settings.ALLOWED_HOSTS
+    assert prod_settings.SECURE_SSL_REDIRECT is True
+    assert r"^api/v1/health/?$" in prod_settings.SECURE_REDIRECT_EXEMPT

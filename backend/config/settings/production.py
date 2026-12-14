@@ -17,6 +17,9 @@ validate_runtime_env("production", os.environ)
 DEBUG = False
 SECRET_KEY = os.environ["DJANGO_SECRET_KEY"].strip()
 ALLOWED_HOSTS = parse_csv(os.environ["DJANGO_ALLOWED_HOSTS"])
+_render_hostname = (os.getenv("RENDER_EXTERNAL_HOSTNAME") or "").strip()
+if _render_hostname and _render_hostname != "*" and _render_hostname not in ALLOWED_HOSTS:
+    ALLOWED_HOSTS.append(_render_hostname)
 
 DATABASES = {
     "default": build_postgres_database_config(),
@@ -30,6 +33,9 @@ RATE_LIMIT_FAIL_OPEN_ON_ERROR = False
 # Strict HTTPS / Reverse-Proxy Security Hardening (Render TLS termination)
 SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
 SECURE_SSL_REDIRECT = True
+# Render internal health probes reach /api/v1/health/ over plain HTTP; exempt only
+# the secret-free health path from 301 redirect while enforcing HSTS/SSL elsewhere.
+SECURE_REDIRECT_EXEMPT = [r"^api/v1/health/?$"]
 SESSION_COOKIE_SECURE = True
 CSRF_COOKIE_SECURE = True
 SESSION_COOKIE_HTTPONLY = True
