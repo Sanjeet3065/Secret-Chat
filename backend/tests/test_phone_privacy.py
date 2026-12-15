@@ -73,6 +73,65 @@ def test_ordinary_apis_never_expose_raw_phone_hmac_or_phone_directory(
 
 
 @pytest.mark.django_db
+def test_supabase_jwt_phone_claim_without_plus_normalizes_and_invalid_rejects_401(
+    api_client: object,
+    jwt_keys: dict,
+    fake_redis: object,
+) -> None:
+    user_id = str(uuid.uuid4())
+    # Supabase GoTrue emits phone claims without a leading '+' (e.g. "919876543210")
+    token = jwt_keys["mint_token"](sub=user_id, phone="919876543210", session_id=str(uuid.uuid4()))
+    resp = api_client.get("/api/v1/me/", HTTP_AUTHORIZATION=f"Bearer {token}")
+    assert resp.status_code == 200
+    mapping = PrivateIdentityMapping.objects.get(auth_user_id=uuid.UUID(user_id))
+    assert verify_phone_hmac("+919876543210", mapping.phone_hmac) is True
+
+    bad_token = jwt_keys["mint_token"](
+        sub=str(uuid.uuid4()), phone="not-a-phone", session_id=str(uuid.uuid4())
+    )
+    bad_resp = api_client.get("/api/v1/me/", HTTP_AUTHORIZATION=f"Bearer {bad_token}")
+    assert bad_resp.status_code == 401
+
+
+@pytest.mark.django_db
+def test_suspended_phone_hmac_blocks_reregistration_and_orphaned_reclaims(
+    api_client: object,
+    jwt_keys: dict,
+    fake_redis: object,
+) -> None:
+    from apps.accounts.services import upsert_private_identity_mapping
+    from apps.profiles.models import UserProfile
+
+    phone_hmac = compute_phone_hmac("+919876543299")
+    suspended_uid = uuid.uuid4()
+    UserProfile.objects.create(
+        auth_user_id=suspended_uid,
+        display_name="Suspended Member",
+        account_status=UserProfile.AccountStatus.SUSPENDED,
+    )
+    upsert_private_identity_mapping(auth_user_id=suspended_uid, phone_hmac=phone_hmac)
+
+    blocked_token = jwt_keys["mint_token"](
+        sub=str(uuid.uuid4()), phone="919876543299", session_id=str(uuid.uuid4())
+    )
+    blocked_resp = api_client.get("/api/v1/me/", HTTP_AUTHORIZATION=f"Bearer {blocked_token}")
+    assert blocked_resp.status_code == 403
+
+    # Orphaned mapping (previous profile deleted) can be safely reclaimed by new verified user.
+    orphan_hmac = compute_phone_hmac("+919876543288")
+    orphan_old_uid = uuid.uuid4()
+    upsert_private_identity_mapping(auth_user_id=orphan_old_uid, phone_hmac=orphan_hmac)
+    new_uid = str(uuid.uuid4())
+    ok_token = jwt_keys["mint_token"](
+        sub=new_uid, phone="919876543288", session_id=str(uuid.uuid4())
+    )
+    ok_resp = api_client.get("/api/v1/me/", HTTP_AUTHORIZATION=f"Bearer {ok_token}")
+    assert ok_resp.status_code == 200
+    reclaimed = PrivateIdentityMapping.objects.get(auth_user_id=uuid.UUID(new_uid))
+    assert reclaimed.phone_hmac == orphan_hmac
+
+
+@pytest.mark.django_db
 def test_audit_events_and_log_scrubber_redact_phones_jwts_otps_and_tickets() -> None:
     actor_id = uuid.uuid4()
     ev = record_audit_event(

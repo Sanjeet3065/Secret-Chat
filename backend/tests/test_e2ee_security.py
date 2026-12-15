@@ -862,3 +862,15 @@ def test_e2ee_media_encryption_and_call_sframe_keys(
 
     # Verify check command runs cleanly with all new migrations present
     call_command("check")
+
+
+def test_user_devices_peer_lookup_rls_migration_sql() -> None:
+    import importlib
+
+    mod = importlib.import_module("apps.e2ee.migrations.0007_user_devices_peer_lookup_rls")
+    sql = mod.USER_DEVICES_PEER_RLS_FORWARD_SQL
+    assert "CREATE POLICY rls_user_devices_select ON public.user_devices" in sql
+    assert "USING (public.can_lookup_user_e2ee_keys(auth_user_id))" in sql
+    for verb in ("insert", "update", "delete"):
+        assert f"CREATE POLICY rls_user_devices_{verb} ON public.user_devices" in sql
+    assert "pg_catalog.current_setting('app.current_auth_user_id', true)" in sql

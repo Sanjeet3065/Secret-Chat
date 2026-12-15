@@ -9,8 +9,8 @@ import uuid
 from typing import Any
 
 from django.conf import settings
-from django.core.exceptions import ImproperlyConfigured, ValidationError
-from django.db import IntegrityError, models, transaction
+from django.core.exceptions import ImproperlyConfigured, PermissionDenied, ValidationError
+from django.db import IntegrityError, connection, models, transaction
 from django.utils import timezone
 
 from apps.accounts.models import AuditEvent, PrivateIdentityMapping
@@ -97,11 +97,48 @@ def upsert_private_identity_mapping(
 ) -> PrivateIdentityMapping:
     """Create or rotate keyed phone HMAC mapping inside elevated transaction-local RLS context."""
     set_rls_user_context(auth_user_id, allow_identity_mapping=True)
-    mapping, created = _get_or_create_race_safe(
-        PrivateIdentityMapping,
-        auth_user_id=auth_user_id,
-        defaults={"phone_hmac": phone_hmac},
-    )
+    if connection.vendor == "postgresql":
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT public.upsert_private_identity_mapping_safe(%s::uuid, %s::bytea);",
+                [str(auth_user_id), bytes(phone_hmac)],
+            )
+            outcome_row = cursor.fetchone()
+        outcome = outcome_row[0] if outcome_row else "denied"
+        if outcome == "suspended":
+            raise PermissionDenied("Account access is not permitted.")
+        if outcome in {"conflict", "denied"}:
+            raise PermissionDenied("Account identity mapping conflict.")
+        return PrivateIdentityMapping.objects.get(auth_user_id=auth_user_id)
+
+    try:
+        mapping, created = _get_or_create_race_safe(
+            PrivateIdentityMapping,
+            auth_user_id=auth_user_id,
+            defaults={"phone_hmac": phone_hmac},
+        )
+    except IntegrityError as exc:
+        from apps.profiles.models import UserProfile
+
+        with transaction.atomic():
+            conflicting = PrivateIdentityMapping.objects.filter(
+                phone_hmac=phone_hmac
+            ).first()
+            if conflicting is not None and conflicting.auth_user_id != auth_user_id:
+                if UserProfile.objects.filter(
+                    auth_user_id=conflicting.auth_user_id,
+                    account_status=UserProfile.AccountStatus.SUSPENDED,
+                ).exists():
+                    raise PermissionDenied("Account access is not permitted.") from exc
+                if UserProfile.objects.filter(auth_user_id=conflicting.auth_user_id).exists():
+                    raise PermissionDenied("Account identity mapping conflict.") from exc
+                conflicting.delete()
+            mapping, created = _get_or_create_race_safe(
+                PrivateIdentityMapping,
+                auth_user_id=auth_user_id,
+                defaults={"phone_hmac": phone_hmac},
+            )
+
     if not created and not hmac.compare_digest(bytes(mapping.phone_hmac), bytes(phone_hmac)):
         mapping.phone_hmac = phone_hmac
         mapping.save(update_fields=["phone_hmac", "updated_at"])

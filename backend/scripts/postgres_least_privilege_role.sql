@@ -155,3 +155,16 @@ REVOKE ALL ON FUNCTION public.is_active_call_participant_or_caller(UUID) FROM PU
 REVOKE ALL ON FUNCTION public.purge_inactive_call_e2ee_keys(UUID, UUID) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.is_active_call_participant_or_caller(UUID) TO pmp_app_runtime;
 GRANT EXECUTE ON FUNCTION public.purge_inactive_call_e2ee_keys(UUID, UUID) TO pmp_app_runtime;
+
+REVOKE ALL ON FUNCTION public.upsert_private_identity_mapping_safe(UUID, BYTEA) FROM PUBLIC;
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
+        EXECUTE 'REVOKE ALL ON FUNCTION public.upsert_private_identity_mapping_safe(UUID, BYTEA) FROM anon;';
+    END IF;
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
+        EXECUTE 'REVOKE ALL ON FUNCTION public.upsert_private_identity_mapping_safe(UUID, BYTEA) FROM authenticated;';
+    END IF;
+END
+$$;
+GRANT EXECUTE ON FUNCTION public.upsert_private_identity_mapping_safe(UUID, BYTEA) TO pmp_app_runtime;

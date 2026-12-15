@@ -15,6 +15,7 @@ from typing import Any
 
 import jwt
 from django.conf import settings
+from django.core.exceptions import ValidationError
 from rest_framework.authentication import BaseAuthentication, get_authorization_header
 from rest_framework.exceptions import AuthenticationFailed
 from rest_framework.request import Request
@@ -254,9 +255,18 @@ class SupabaseJwtVerifier:
         if isinstance(raw_phone, str) and raw_phone.strip():
             from apps.accounts.services import compute_phone_hmac
 
+            # Supabase GoTrue stores verified E.164 numbers in JWT `phone` claims
+            # without the leading '+' (e.g. "919876543210").
+            candidate_phone = raw_phone.strip()
+            if candidate_phone.isdigit():
+                candidate_phone = f"+{candidate_phone}"
+
             hmac_secret = getattr(settings, "PHONE_HMAC_SECRET", b"")
             if hmac_secret:
-                jwt_phone_hmac = compute_phone_hmac(raw_phone.strip())
+                try:
+                    jwt_phone_hmac = compute_phone_hmac(candidate_phone)
+                except ValidationError as exc:
+                    raise AuthenticationFailed("Invalid token phone claim.") from exc
 
         return SupabasePrincipal(
             auth_user_id=auth_user_id,

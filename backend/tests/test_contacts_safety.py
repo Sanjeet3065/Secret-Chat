@@ -64,6 +64,18 @@ def test_contacts_rls_sql_and_least_privilege_grants() -> None:
     assert "GRANT INSERT ON TABLE\n    public.user_reports\nTO pmp_app_runtime;" in role_sql
 
 
+def test_invite_lookup_profile_rls_migration_sql() -> None:
+    invite_profile_rls = importlib.import_module(
+        "apps.contacts.migrations.0003_invite_lookup_profile_rls"
+    )
+    sql = invite_profile_rls.INVITE_LOOKUP_PROFILE_RLS_FORWARD_SQL
+    assert "CREATE POLICY rls_user_profiles_select ON public.user_profiles" in sql
+    assert "public.share_active_group_or_request(auth_user_id)" in sql
+    assert "pg_catalog.current_setting('app.allow_invite_lookup', true) = 'on'" in sql
+    assert "FROM public.contact_invitations ci" in sql
+    assert "ci.revoked_at IS NULL" in sql
+
+
 @pytest.mark.django_db(transaction=True)
 def test_invitations_requests_nicknames_discovery_and_privacy(
     api_client: object,
